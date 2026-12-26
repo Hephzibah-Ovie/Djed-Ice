@@ -14,13 +14,11 @@ import {
 
 type AuthMode = "login" | "signup";
 
-const roleOptions = ["Admin", "Doctor", "Nurse", "Receptionist"];
 
 export function AuthPanel({ mode }: { mode: AuthMode }) {
   const router = useRouter();
   const isSignup = mode === "signup";
   const [fullName, setFullName] = useState("");
-  const [role, setRole] = useState(roleOptions[0]);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -51,7 +49,7 @@ export function AuthPanel({ mode }: { mode: AuthMode }) {
   const description = useMemo(
     () =>
       isSignup
-        ? "Set up your hospital role and open the workspace with a calmer, more focused intake experience."
+        ? "Register your account. A hospital administrator must assign your clinical access."
         : "Sign in to continue with triage, reports, prescriptions, and patient operations.",
     [isSignup]
   );
@@ -70,13 +68,13 @@ export function AuthPanel({ mode }: { mode: AuthMode }) {
 
     try {
       if (isSignup) {
-        await signUpWorkspaceUser({
+        const result = await signUpWorkspaceUser({
           email,
           password,
           fullName,
-          role,
         });
-        router.replace("/dashboard");
+        if (result.confirm) { setMessage("Check your email to confirm your account, then sign in."); return; }
+        window.location.replace("/dashboard");
         return;
       }
 
@@ -85,7 +83,7 @@ export function AuthPanel({ mode }: { mode: AuthMode }) {
         password,
       });
 
-      router.replace("/dashboard");
+      window.location.replace("/dashboard");
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : "Authentication failed.");
     } finally {
@@ -176,21 +174,6 @@ export function AuthPanel({ mode }: { mode: AuthMode }) {
                 </Field>
               ) : null}
 
-              {isSignup ? (
-                <Field label="Role">
-                  <select
-                    value={role}
-                    onChange={(event) => setRole(event.target.value)}
-                    className="med-select"
-                  >
-                    {roleOptions.map((option) => (
-                      <option key={option} value={option}>
-                        {option}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-              ) : null}
 
               <Field label="Email">
                 <input
