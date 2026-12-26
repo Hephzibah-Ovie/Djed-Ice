@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import {
   fetchShellData,
+  signOutWorkspaceUser,
   getWorkspaceSession,
   subscribeToWorkspaceEvents,
   type ShellData,
@@ -78,10 +79,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
 
     async function load() {
-      const [currentSession, shell] = await Promise.all([
-        getWorkspaceSession(),
-        fetchShellData(),
-      ]);
+      const currentSession = await getWorkspaceSession();
+      const shell = currentSession?.hospitalId ? await fetchShellData() : null;
 
       if (!active) {
         return;
@@ -93,6 +92,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
 
     load();
+    const timer = window.setInterval(load, 60000);
+    window.addEventListener("focus", load);
 
     const unsubscribe = subscribeToWorkspaceEvents({
       onAuthChange(nextSession) {
@@ -115,6 +116,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
     return () => {
       active = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", load);
       unsubscribe();
     };
   }, []);
@@ -168,7 +171,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const todayLabel = useMemo(() => formatToday(), []);
 
   useEffect(() => {
-    if (!authChecked || !session || isAuthRoute) {
+    if (!authChecked || !session?.hospitalId || isAuthRoute) {
       return;
     }
 
@@ -229,6 +232,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </div>
     );
   }
+
+  if (!session.hospitalId) return <main className="p-8"><h1>Hospital assignment pending</h1><p>Contact your hospital administrator to confirm access.</p><button onClick={() => void signOutWorkspaceUser()}>Sign out</button></main>;
+  if (!canAccessRoute(normalizedRole, pathname)) return null;
 
   return (
     <div className="min-h-screen text-[color:var(--foreground)]">
