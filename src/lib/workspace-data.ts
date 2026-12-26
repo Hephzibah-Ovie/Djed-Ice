@@ -1,7 +1,11 @@
 import type { UserRole } from "./roles";
 import { roleLabels } from "./roles";
+import type {
+  MedicationRecommendation,
+  RecommendationSource,
+} from "./prescription-recommendations";
 
-const STORE_KEY = "hospital-ai.workspace.v1";
+let STORE_KEY = ""; // Set only after the server verifies membership; never reuse the legacy shared store.
 const AUTH_EVENT = "hospital-ai-auth-changed";
 const DATA_EVENT = "hospital-ai-data-changed";
 
@@ -90,6 +94,21 @@ type StoredPrescriptionTemplate = {
   details: Array<{ label: string; text: string }>;
 };
 
+type StoredPrescriptionCase = {
+  patient_id: string | null;
+  appointment_id: string | null;
+  doctor_note: string;
+  suspected_diagnosis: string;
+  explanation: string;
+  reasoning: string;
+  follow_up: string;
+  interaction_warning: string;
+  medications: MedicationRecommendation[];
+  sources: RecommendationSource[];
+  grounded: boolean;
+  updated_at: string;
+};
+
 type StoredUsage = {
   current: number;
   limit: number;
@@ -108,12 +127,12 @@ type WorkspaceStore = {
   plans: StoredPlan[];
   settings: StoredWorkspaceSettings;
   prescriptionTemplate: StoredPrescriptionTemplate;
+  prescriptionCases: StoredPrescriptionCase[];
   usage: StoredUsage;
 };
 
 export type WorkspaceSession = {
-  access_token: string;
-  expires_at: number | null;
+  hospitalId: string | null;
   user: {
     id: string;
     email: string;
@@ -226,6 +245,19 @@ export type PrescriptionData = {
   title: string | null;
   interactionWarning: string | null;
   details: Array<{ label: string; text: string }>;
+};
+
+export type PrescriptionCaseData = {
+  doctorNote: string;
+  suspectedDiagnosis: string;
+  explanation: string;
+  reasoning: string;
+  followUp: string;
+  interactionWarning: string;
+  medications: MedicationRecommendation[];
+  sources: RecommendationSource[];
+  grounded: boolean;
+  updatedAt: string | null;
 };
 
 export type SettingsData = {
@@ -475,21 +507,6 @@ function buildTreatmentSeed(illness: string | null, symptoms: string | null) {
   ].join(" ");
 }
 
-function createSession(user: StoredUser): WorkspaceSession {
-  return {
-    access_token: makeId("token_"),
-    expires_at: null,
-    user: {
-      id: user.id,
-      email: user.email,
-      user_metadata: {
-        full_name: user.fullName,
-        role: roleLabels[user.role],
-      },
-    },
-  };
-}
-
 function defaultStore(): WorkspaceStore {
   return {
     version: 1,
@@ -649,6 +666,7 @@ function defaultStore(): WorkspaceStore {
       interactionWarning: "",
       details: [],
     },
+    prescriptionCases: [],
     usage: {
       current: 14,
       limit: 80,
@@ -687,8 +705,8 @@ function sanitizeStore(value: Partial<WorkspaceStore> | null | undefined): Works
 
   return {
     version: 1,
-    users: Array.isArray(value.users) ? value.users : fallback.users,
-    currentSession: value.currentSession ?? null,
+    users: [],
+    currentSession: null,
     patients: Array.isArray(value.patients) ? value.patients : fallback.patients,
     appointments: Array.isArray(value.appointments) ? value.appointments : fallback.appointments,
     reports: Array.isArray(value.reports) ? value.reports : fallback.reports,
@@ -712,6 +730,9 @@ function sanitizeStore(value: Partial<WorkspaceStore> | null | undefined): Works
         }
       : fallback.settings,
     prescriptionTemplate: value.prescriptionTemplate || fallback.prescriptionTemplate,
+    prescriptionCases: Array.isArray(value.prescriptionCases)
+      ? value.prescriptionCases
+      : fallback.prescriptionCases,
     usage: value.usage || fallback.usage,
   };
 }
@@ -721,6 +742,7 @@ function readStore(): WorkspaceStore {
     return defaultStore();
   }
 
+  if (!STORE_KEY) return defaultStore();
   const raw = window.localStorage.getItem(STORE_KEY);
 
   if (!raw) {
@@ -744,6 +766,7 @@ function writeStore(store: WorkspaceStore) {
     return;
   }
 
+  if (!STORE_KEY) return;
   window.localStorage.setItem(STORE_KEY, JSON.stringify(store));
   dispatchDataChange();
 }
@@ -777,91 +800,27 @@ function getCurrentStoredUser(store: WorkspaceStore): StoredUser | null {
 }
 
 export async function getWorkspaceSession(): Promise<WorkspaceSession | null> {
-  return readStore().currentSession;
+  try {
+    const r = await fetch("/api/staff-session", { cache: "no-store" });
+    const session: WorkspaceSession | null = r.ok ? await r.json() : null;
+    STORE_KEY = session?.hospitalId ? "hospital-ai.demo.v2." + session.hospitalId + "." + session.user.id : "";
+    return session;
+  } catch { STORE_KEY = ""; return null; }
 }
 
-export async function signUpWorkspaceUser(input: {
-  email: string;
-  password: string;
-  fullName: string;
-  role: string;
-}) {
-  const email = input.email.trim().toLowerCase();
-  const password = input.password;
-  const fullName = input.fullName.trim();
-  const role = input.role.trim().toLowerCase() as UserRole;
-
-  if (!email) {
-    throw new Error("Email is required.");
-  }
-
-  if (!password) {
-    throw new Error("Password is required.");
-  }
-
-  if (!fullName) {
-    throw new Error("Full name is required.");
-  }
-
-  if (!["admin", "doctor", "nurse", "receptionist"].includes(role)) {
-    throw new Error("Select a valid role.");
-  }
-
-  const store = readStore();
-
-  if (store.users.some((user) => user.email.toLowerCase() === email)) {
-    throw new Error("An account with this email already exists.");
-  }
-
-  const user: StoredUser = {
-    id: makeId("USR-"),
-    email,
-    password,
-    fullName,
-    role,
-    createdAt: nowIso(),
-  };
-  const session = createSession(user);
-
-  store.users = [user, ...store.users];
-  store.currentSession = session;
-  appendActivity(store, "Account created", `${fullName} joined the workspace as ${roleLabels[role]}.`);
-  writeStore(store);
-  dispatchAuthChange(session);
-
-  return session;
+async function authRequest(body: object) {
+  const response = await fetch("/api/staff-session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data?.error || "Authentication failed.");
+  return data;
 }
 
-export async function signInWorkspaceUser(input: { email: string; password: string }) {
-  const email = input.email.trim().toLowerCase();
-  const password = input.password;
-  const store = readStore();
-  const user = store.users.find((item) => item.email.toLowerCase() === email);
-
-  if (!user || user.password !== password) {
-    throw new Error("Invalid email or password.");
-  }
-
-  const session = createSession(user);
-  store.currentSession = session;
-  appendActivity(store, "User signed in", `${user.fullName} started a local workspace session.`);
-  writeStore(store);
-  dispatchAuthChange(session);
-
-  return session;
-}
-
+export const signInWorkspaceUser = (input: {email: string; password: string}) => authRequest({ ...input, action: "login" });
+export const signUpWorkspaceUser = (input: {email: string; password: string; fullName: string}) => authRequest({ ...input, action: "signup" });
 export async function signOutWorkspaceUser() {
-  const store = readStore();
-  const currentUser = getCurrentStoredUser(store);
-
-  if (currentUser) {
-    appendActivity(store, "User signed out", `${currentUser.fullName} ended the current workspace session.`);
-  }
-
-  store.currentSession = null;
-  writeStore(store);
-  dispatchAuthChange(null);
+  await authRequest({ action: "logout" });
+  STORE_KEY = "";
+  window.location.replace("/login");
 }
 
 export function subscribeToWorkspaceEvents(handlers: AuthSubscriptionHandlers) {
@@ -870,14 +829,14 @@ export function subscribeToWorkspaceEvents(handlers: AuthSubscriptionHandlers) {
   }
 
   const authHandler = (event: Event) => {
-    handlers.onAuthChange?.((event as CustomEvent<WorkspaceSession | null>).detail ?? null);
+    void getWorkspaceSession().then(session => handlers.onAuthChange?.(session));
   };
   const dataHandler = () => {
     handlers.onDataChange?.();
   };
   const storageHandler = (event: StorageEvent) => {
     if (event.key === STORE_KEY) {
-      handlers.onAuthChange?.(readStore().currentSession);
+      // A storage event is not evidence of authentication.
       handlers.onDataChange?.();
     }
   };
@@ -1224,6 +1183,108 @@ export async function fetchReportsWorkspaceData(): Promise<ReportWorkspaceData> 
           clinician: latestReport.clinician_name,
         }
       : null,
+  };
+}
+
+function findPrescriptionCase(
+  store: WorkspaceStore,
+  patientId?: string | null,
+  appointmentId?: string | null
+) {
+  if (appointmentId) {
+    const byAppointment =
+      store.prescriptionCases.find((item) => item.appointment_id === appointmentId) || null;
+
+    if (byAppointment) {
+      return byAppointment;
+    }
+  }
+
+  if (!patientId) {
+    return null;
+  }
+
+  return store.prescriptionCases.find((item) => item.patient_id === patientId) || null;
+}
+
+export async function fetchPrescriptionCase(input: {
+  patientId?: string | null;
+  appointmentId?: string | null;
+}): Promise<PrescriptionCaseData | null> {
+  const item = findPrescriptionCase(readStore(), input.patientId, input.appointmentId);
+
+  if (!item) {
+    return null;
+  }
+
+  return {
+    doctorNote: item.doctor_note,
+    suspectedDiagnosis: item.suspected_diagnosis,
+    explanation: item.explanation,
+    reasoning: item.reasoning,
+    followUp: item.follow_up,
+    interactionWarning: item.interaction_warning,
+    medications: item.medications,
+    sources: item.sources,
+    grounded: item.grounded,
+    updatedAt: item.updated_at,
+  };
+}
+
+export async function savePrescriptionCase(input: {
+  patientId?: string | null;
+  appointmentId?: string | null;
+  doctorNote: string;
+  suspectedDiagnosis: string;
+  explanation: string;
+  reasoning: string;
+  followUp: string;
+  interactionWarning: string;
+  medications: MedicationRecommendation[];
+  sources: RecommendationSource[];
+  grounded: boolean;
+}): Promise<PrescriptionCaseData> {
+  const updatedAt = nowIso();
+
+  updateStore((store) => {
+    const existing = findPrescriptionCase(store, input.patientId, input.appointmentId);
+    const nextCase: StoredPrescriptionCase = {
+      patient_id: input.patientId ?? existing?.patient_id ?? null,
+      appointment_id: input.appointmentId ?? existing?.appointment_id ?? null,
+      doctor_note: input.doctorNote,
+      suspected_diagnosis: input.suspectedDiagnosis,
+      explanation: input.explanation,
+      reasoning: input.reasoning,
+      follow_up: input.followUp,
+      interaction_warning: input.interactionWarning,
+      medications: input.medications,
+      sources: input.sources,
+      grounded: input.grounded,
+      updated_at: updatedAt,
+    };
+
+    const existingIndex = existing ? store.prescriptionCases.indexOf(existing) : -1;
+
+    if (existingIndex >= 0) {
+      store.prescriptionCases[existingIndex] = nextCase;
+    } else {
+      store.prescriptionCases = [nextCase, ...store.prescriptionCases].slice(0, 50);
+    }
+
+    return store;
+  });
+
+  return {
+    doctorNote: input.doctorNote,
+    suspectedDiagnosis: input.suspectedDiagnosis,
+    explanation: input.explanation,
+    reasoning: input.reasoning,
+    followUp: input.followUp,
+    interactionWarning: input.interactionWarning,
+    medications: input.medications,
+    sources: input.sources,
+    grounded: input.grounded,
+    updatedAt,
   };
 }
 

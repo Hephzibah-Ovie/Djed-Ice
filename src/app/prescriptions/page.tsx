@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 
 import {
@@ -14,207 +14,283 @@ import {
   buttonClassName,
 } from "../_components/medos-ui";
 import {
-  fetchPrescriptionData,
+  fetchPrescriptionCase,
+  savePrescriptionCase,
   updateAppointmentCheckupStatus,
-  type PrescriptionData,
+  type PrescriptionCaseData,
 } from "@/lib/workspace-data";
 import { useWorkspaceUser } from "../_components/user-session-context";
+import {
+  createManualMedicationRecommendation,
+  type MedicationRecommendation,
+  type PrescriptionRecommendationResult,
+  type RecommendationSource,
+} from "@/lib/prescription-recommendations";
 
-interface AiTreatmentReport {
-  prescription: string;
+type TreatmentPlanReport = {
+  patientName: string;
+  patientAge: string;
+  visitReason: string;
+  illness: string;
+  doctorNote: string;
+  suspectedDiagnosis: string;
+  explanation: string;
   reasoning: string;
-  treatmentPlan: string;
   followUp: string;
-  patientInfo: {
-    name: string;
-    age: string;
-    symptoms: string;
-  };
-}
+  interactionWarning: string;
+  medications: MedicationRecommendation[];
+  sources: RecommendationSource[];
+};
+
+const emptyCase: PrescriptionCaseData = {
+  doctorNote: "",
+  suspectedDiagnosis: "",
+  explanation: "",
+  reasoning: "",
+  followUp: "",
+  interactionWarning: "",
+  medications: [],
+  sources: [],
+  grounded: false,
+  updatedAt: null,
+};
 
 export default function PrescriptionsPage() {
   const searchParams = useSearchParams();
-  const [data, setData] = useState<PrescriptionData | null>(null);
   const [isAiModalOpen, setIsAiModalOpen] = useState(false);
   const [isExplanationModalOpen, setIsExplanationModalOpen] = useState(false);
-  const [aiReport, setAiReport] = useState<AiTreatmentReport | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [loadedCaseKey, setLoadedCaseKey] = useState("");
   const [isCheckupClosed, setIsCheckupClosed] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [explanationView, setExplanationView] = useState<"doctor" | "patient">("doctor");
+  const [doctorNote, setDoctorNote] = useState("");
+  const [suspectedDiagnosis, setSuspectedDiagnosis] = useState("");
+  const [explanation, setExplanation] = useState("");
+  const [reasoning, setReasoning] = useState("");
+  const [followUp, setFollowUp] = useState("");
+  const [interactionWarning, setInteractionWarning] = useState("");
+  const [medications, setMedications] = useState<MedicationRecommendation[]>([]);
+  const [sources, setSources] = useState<RecommendationSource[]>([]);
+  const [grounded, setGrounded] = useState(false);
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   const { role } = useWorkspaceUser();
   const selectedPatientId = searchParams.get("patientId");
   const selectedPatientName = searchParams.get("patientName");
-  const selectedIllness = searchParams.get("illness");
-  const visitReason = searchParams.get("visitReason");
+  const selectedIllness = searchParams.get("illness") || "";
+  const visitReason = searchParams.get("visitReason") || "";
   const appointmentId = searchParams.get("appointmentId");
-  const [drug, setDrug] = useState("");
-  const [frequency, setFrequency] = useState("");
-  const [duration, setDuration] = useState("");
-  const resolvedExplanation = resolvePrescriptionExplanation({
-    data,
-    drug,
-    frequency,
-    duration,
-    illness: selectedIllness,
-    visitReason,
-  });
+  const caseKey = `${selectedPatientId || "no-patient"}:${appointmentId || "no-appointment"}`;
+  const isDoctor = role === "doctor";
+  const canViewTreatmentPlan =
+    role === "doctor" || role === "admin" || role === "nurse" || role === "receptionist";
+  const patientHeading = selectedPatientName || "Prescription Recommendations";
 
   useEffect(() => {
     let active = true;
 
-    fetchPrescriptionData().then((result) => {
-      if (active) {
-        setData(result);
-        setDrug(result.drug || "");
-        setFrequency(result.frequency || "");
-        setDuration(result.duration || "");
+    fetchPrescriptionCase({
+      patientId: selectedPatientId,
+      appointmentId,
+    }).then((storedCase) => {
+      if (!active) {
+        return;
       }
-    });
 
-    if (selectedPatientId && selectedPatientName) {
-      setTimeout(() => {
-        if (active) {
-          const symptoms = visitReason || selectedIllness || "General consultation";
-          const aiRecommendation = getAiRecommendationForIllness(selectedIllness || symptoms, visitReason);
-          const mockAiReport: AiTreatmentReport = {
-            prescription: aiRecommendation.prescription,
-            reasoning: aiRecommendation.reasoning,
-            treatmentPlan: aiRecommendation.treatmentPlan,
-            followUp: aiRecommendation.followUp,
-            patientInfo: {
-              name: selectedPatientName,
-              age: "35",
-              symptoms,
-            },
-          };
-          setAiReport(mockAiReport);
-          setDrug(aiRecommendation.drug);
-          setFrequency(aiRecommendation.frequency);
-          setDuration(aiRecommendation.duration);
-        }
-      }, 2000);
-    }
+      const nextCase = storedCase || {
+        ...emptyCase,
+        doctorNote: buildSeedDoctorNote(selectedIllness, visitReason),
+      };
+
+      hydrateCase(nextCase, {
+        setDoctorNote,
+        setSuspectedDiagnosis,
+        setExplanation,
+        setReasoning,
+        setFollowUp,
+        setInteractionWarning,
+        setMedications,
+        setSources,
+        setGrounded,
+        setLastSavedAt,
+      });
+      setLoadedCaseKey(caseKey);
+    });
 
     return () => {
       active = false;
     };
-  }, [selectedPatientId, selectedPatientName, selectedIllness, visitReason]);
+  }, [appointmentId, caseKey, selectedIllness, selectedPatientId, visitReason]);
 
-  const canUseAiPrescription =
-    role === "doctor" || role === "admin" || role === "nurse" || role === "receptionist";
-  const patientHeading = selectedPatientName || "Prescription Explainer";
-  const safetyReady = Boolean(drug && frequency && duration);
+  useEffect(() => {
+    if (!isDoctor || loadedCaseKey !== caseKey || (!selectedPatientId && !appointmentId)) {
+      return;
+    }
 
-  async function handleGenerateAiPrescription() {
-    setIsGenerating(true);
-    setAiReport(null);
+    const hasContent =
+      doctorNote.trim() ||
+      suspectedDiagnosis.trim() ||
+      explanation.trim() ||
+      reasoning.trim() ||
+      followUp.trim() ||
+      interactionWarning.trim() ||
+      medications.some(hasMedicationContent) ||
+      sources.length;
 
-    setTimeout(() => {
-      const prescriptionText =
-        drug && frequency && duration
-          ? `${drug} - Take as prescribed: ${frequency} for ${duration}\n\nThis medication is prescribed based on the current clinical assessment.`
-          : "No medication details specified. Please enter drug, frequency, and duration.";
+    if (!hasContent) {
+      return;
+    }
 
-      setAiReport({
-        prescription: prescriptionText,
-        reasoning: `Based on the patient's symptoms and clinical assessment, the AI analysis suggests the prescribed treatment. ${drug ? `${drug} is recommended` : "Consult with clinical guidelines"} for the presenting condition.`,
-        treatmentPlan:
-          "1. Rest and hydration - Ensure adequate fluid intake\n2. Symptom management - Use over-the-counter pain relievers as needed\n3. Monitor temperature - Check every 4 hours\n4. Isolation - Avoid close contact with others until fever-free for 24 hours",
-        followUp:
-          "Schedule follow-up appointment in 7 days to assess treatment response. Seek immediate medical attention if symptoms worsen or new symptoms develop.",
-        patientInfo: {
-          name: selectedPatientName || "Current Patient",
-          age: "35",
-          symptoms: visitReason || "Fever, sore throat, difficulty swallowing",
-        },
+    const timeoutId = window.setTimeout(async () => {
+      const saved = await savePrescriptionCase({
+        patientId: selectedPatientId,
+        appointmentId,
+        doctorNote,
+        suspectedDiagnosis,
+        explanation,
+        reasoning,
+        followUp,
+        interactionWarning,
+        medications,
+        sources,
+        grounded,
       });
+
+      setLastSavedAt(saved.updatedAt);
+    }, 450);
+
+    return () => {
+      window.clearTimeout(timeoutId);
+    };
+  }, [
+    appointmentId,
+    doctorNote,
+    explanation,
+    followUp,
+    grounded,
+    interactionWarning,
+    isDoctor,
+    loadedCaseKey,
+    medications,
+    reasoning,
+    caseKey,
+    selectedPatientId,
+    sources,
+    suspectedDiagnosis,
+  ]);
+
+  const hasGeneratedPlan = Boolean(
+    suspectedDiagnosis.trim() ||
+      explanation.trim() ||
+      reasoning.trim() ||
+      followUp.trim() ||
+      medications.some(hasMedicationContent)
+  );
+  const selectedMedicationCount = medications.filter((item) => item.selected && hasMedicationContent(item)).length;
+  const safetyReady = Boolean(doctorNote.trim() && hasGeneratedPlan);
+  const report = useMemo<TreatmentPlanReport>(
+    () => ({
+      patientName: selectedPatientName || "Current patient",
+      patientAge: "Unknown",
+      visitReason: visitReason || "General consultation",
+      illness: selectedIllness || "Not specified",
+      doctorNote,
+      suspectedDiagnosis,
+      explanation,
+      reasoning,
+      followUp,
+      interactionWarning,
+      medications: medications.filter(hasMedicationContent),
+      sources,
+    }),
+    [
+      doctorNote,
+      explanation,
+      followUp,
+      interactionWarning,
+      medications,
+      reasoning,
+      selectedIllness,
+      selectedPatientName,
+      sources,
+      suspectedDiagnosis,
+      visitReason,
+    ]
+  );
+
+  async function handleLoadExplanation() {
+    if (!isDoctor) {
+      if (hasGeneratedPlan) {
+        setIsExplanationModalOpen(true);
+      }
+      return;
+    }
+
+    if (!doctorNote.trim()) {
+      setErrorMessage("Add the doctor's note before loading AI recommendations.");
+      return;
+    }
+
+    setIsGenerating(true);
+    setErrorMessage(null);
+
+    try {
+      const response = await fetch("/api/prescription-recommendation", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          patientName: selectedPatientName,
+          illness: selectedIllness,
+          visitReason,
+          doctorNote,
+        }),
+      });
+
+      const payload = (await response.json()) as PrescriptionRecommendationResult & { error?: string };
+
+      if (!response.ok) {
+        throw new Error(payload.error || "Could not generate medication recommendations.");
+      }
+
+      setSuspectedDiagnosis(payload.suspectedDiagnosis);
+      setExplanation(payload.explanation);
+      setReasoning(payload.reasoning);
+      setFollowUp(payload.followUp);
+      setInteractionWarning(payload.interactionWarning);
+      setMedications(payload.medications);
+      setSources(payload.sources);
+      setGrounded(payload.grounded);
+      setIsExplanationModalOpen(true);
+
+      const saved = await savePrescriptionCase({
+        patientId: selectedPatientId,
+        appointmentId,
+        doctorNote,
+        suspectedDiagnosis: payload.suspectedDiagnosis,
+        explanation: payload.explanation,
+        reasoning: payload.reasoning,
+        followUp: payload.followUp,
+        interactionWarning: payload.interactionWarning,
+        medications: payload.medications,
+        sources: payload.sources,
+        grounded: payload.grounded,
+      });
+
+      setLastSavedAt(saved.updatedAt);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : "Could not generate medication recommendations.");
+    } finally {
       setIsGenerating(false);
-    }, 2000);
-  }
-
-  function handleDownloadReport(report: AiTreatmentReport) {
-    const reportContent = `
-PATIENT TREATMENT REPORT
-========================
-
-PATIENT INFORMATION
--------------------
-Name: ${report.patientInfo.name}
-Age: ${report.patientInfo.age}
-Symptoms: ${report.patientInfo.symptoms}
-
-PRESCRIPTION
-------------
-${report.prescription}
-
-CLINICAL REASONING
-------------------
-${report.reasoning}
-
-TREATMENT PLAN
---------------
-${report.treatmentPlan}
-
-FOLLOW-UP INSTRUCTIONS
-----------------------
-${report.followUp}
-    `.trim();
-
-    const blob = new Blob([reportContent], { type: "text/plain" });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = `patient-treatment-report-${report.patientInfo.name.replace(/\s+/g, "-")}.txt`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    document.body.removeChild(anchor);
-    URL.revokeObjectURL(url);
-  }
-
-  function handleDownloadPdfReport(report: AiTreatmentReport) {
-    const reportContent = `
-PATIENT TREATMENT REPORT
-========================
-
-PATIENT INFORMATION
--------------------
-Name: ${report.patientInfo.name}
-Age: ${report.patientInfo.age}
-Symptoms: ${report.patientInfo.symptoms}
-
-PRESCRIPTION
-------------
-${report.prescription}
-
-CLINICAL REASONING
-------------------
-${report.reasoning}
-
-TREATMENT PLAN
---------------
-${report.treatmentPlan}
-
-FOLLOW-UP INSTRUCTIONS
-----------------------
-${report.followUp}
-    `.trim();
-
-    const blob = createPdfBlob(reportContent);
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = `patient-treatment-report-${report.patientInfo.name.replace(/\s+/g, "-")}.pdf`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    document.body.removeChild(anchor);
-    URL.revokeObjectURL(url);
+    }
   }
 
   async function handleCloseCheckup() {
     setIsCheckupClosed(true);
     setToastMessage(
-      "Checkup has been closed and results have been uploaded to the system for nurses, admins, and receptionists."
+      "Checkup has been closed and the treatment recommendations are now available for downstream staff."
     );
 
     if (appointmentId) {
@@ -222,72 +298,157 @@ ${report.followUp}
     }
   }
 
+  function updateMedication(
+    medicationId: string,
+    field: keyof MedicationRecommendation,
+    value: string | boolean
+  ) {
+    setMedications((current) =>
+      current.map((item) =>
+        item.id === medicationId ? { ...item, [field]: value } : item
+      )
+    );
+  }
+
+  function addMedication() {
+    setMedications((current) => [...current, createManualMedicationRecommendation()]);
+  }
+
+  function removeMedication(medicationId: string) {
+    setMedications((current) => current.filter((item) => item.id !== medicationId));
+  }
+
   return (
     <MedosPage
       sectionNumber="05"
       sectionTitle="Medication Guidance"
-      title="Prescription Explainer"
-      description="Review medication explanations and supporting guidance with a cleaner handoff between clinician context and patient-friendly language."
+      title="Prescription Recommendations"
+      description="Doctors can capture the clinical note, generate grounded AI drug suggestions, and edit the final medication plan before handoff."
     >
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
-        <Panel>
-          <PanelHeader
-            title="Medication details"
-            subtitle="Enter the current medication details to unlock explanations and interaction guidance."
-          />
+        <div className="space-y-5">
+          <Panel>
+            <PanelHeader
+              title="Doctor assessment"
+              subtitle="Capture what is wrong with the patient after intake, then use AI to propose editable medication options."
+            />
 
-          <div className="space-y-5 px-6 py-6">
-            <Field label="Drug" value={drug} onChange={setDrug} placeholder="E.g. Lisinopril 10mg" />
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Frequency" value={frequency} onChange={setFrequency} placeholder="E.g. Once daily" />
-              <Field label="Duration" value={duration} onChange={setDuration} placeholder="E.g. 30 days" />
-            </div>
+            <div className="space-y-5 px-6 py-6">
+              <TextAreaField
+                label="Doctor note"
+                value={doctorNote}
+                onChange={setDoctorNote}
+                placeholder="Write the assessment, symptoms, examination findings, suspected condition, allergies, or other treatment constraints."
+                readOnly={!isDoctor}
+                rows={7}
+              />
 
-            <div className="grid gap-3 sm:grid-cols-2">
-              <PrimaryButton onClick={() => setIsExplanationModalOpen(true)} className="w-full">
-                Load explanation
-              </PrimaryButton>
-              {canUseAiPrescription ? (
-                <button
-                  type="button"
-                  onClick={() => setIsAiModalOpen(true)}
-                  className={`${buttonClassName({ subtle: true, fullWidth: true })} h-12 shadow-none`}
+              <div className="grid gap-4 sm:grid-cols-2">
+                <TextField
+                  label="Suspected diagnosis"
+                  value={suspectedDiagnosis}
+                  onChange={setSuspectedDiagnosis}
+                  placeholder="AI will suggest this after review, but the doctor can edit it."
+                  readOnly={!isDoctor}
+                />
+                <ReadOnlyStat
+                  label="Selected drugs"
+                  value={`${selectedMedicationCount} chosen`}
+                  helper={lastSavedAt ? `Autosaved ${formatTimestamp(lastSavedAt)}` : "Local draft not saved yet"}
+                />
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <PrimaryButton
+                  onClick={handleLoadExplanation}
+                  disabled={isDoctor ? isGenerating || !doctorNote.trim() : !hasGeneratedPlan}
+                  className="w-full"
                 >
-                  Open treatment plan
-                </button>
+                  {isDoctor ? (isGenerating ? "Loading..." : "Load explanation") : "View explanation"}
+                </PrimaryButton>
+                {canViewTreatmentPlan ? (
+                  <button
+                    type="button"
+                    onClick={() => setIsAiModalOpen(true)}
+                    disabled={!hasGeneratedPlan}
+                    className={`${buttonClassName({ subtle: true, fullWidth: true })} h-12 shadow-none disabled:cursor-not-allowed disabled:opacity-50`}
+                  >
+                    Open treatment plan
+                  </button>
+                ) : null}
+              </div>
+
+              {errorMessage ? (
+                <div className="rounded-[24px] border border-rose-200 bg-rose-500/10 px-4 py-4">
+                  <p className="med-label text-rose-700">Recommendation error</p>
+                  <p className="mt-2 text-sm leading-7 text-rose-950">{errorMessage}</p>
+                </div>
+              ) : null}
+
+              <div className="rounded-[24px] border border-amber-200 bg-amber-500/10 px-4 py-4">
+                <p className="med-label text-amber-700">Safety review</p>
+                <p className="mt-2 text-sm leading-7 text-amber-950">
+                  {interactionWarning ||
+                    "No AI safety warning is loaded yet. Once the doctor note is reviewed, the system will surface interaction and prescribing cautions here."}
+                </p>
+              </div>
+
+              {hasGeneratedPlan ? (
+                <div className="med-surface-muted rounded-[24px] px-4 py-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-semibold text-[color:var(--foreground-soft)]">
+                        {suspectedDiagnosis || "AI treatment draft"}
+                      </p>
+                      <p className="mt-1 text-xs text-[color:var(--muted)]">
+                        {grounded
+                          ? "Grounded web search was used to support this draft."
+                          : "This draft is using local fallback guidance and still requires careful clinician review."}
+                      </p>
+                    </div>
+                    <span className="text-xs font-medium text-[color:var(--muted)]">
+                      {isCheckupClosed ? "Checkup completed" : "Draft editable"}
+                    </span>
+                  </div>
+                  <p className="mt-4 text-sm leading-7 text-[color:var(--foreground)]">{explanation}</p>
+                </div>
               ) : null}
             </div>
+          </Panel>
 
-            <div className="rounded-[24px] border border-amber-200 bg-amber-500/10 px-4 py-4">
-              <p className="med-label text-amber-700">AI interaction check</p>
-              <p className="mt-2 text-sm leading-7 text-amber-950">
-                {resolvedExplanation.interactionWarning || "No interaction warning is available yet. Please complete the medication details to run the automated safety analysis."}
-              </p>
+          <Panel>
+            <PanelHeader
+              title="Editable medication recommendations"
+              subtitle="The AI suggestions are a starting point only. Doctors can change, remove, add, or select the final drugs to prescribe."
+              right={
+                isDoctor ? (
+                  <PrimaryButton subtle onClick={addMedication} className="h-10 px-4 shadow-none">
+                    Add drug
+                  </PrimaryButton>
+                ) : undefined
+              }
+            />
+
+            <div className="space-y-4 px-6 py-6">
+              {medications.length ? (
+                medications.map((item, index) => (
+                  <MedicationEditor
+                    key={item.id}
+                    index={index}
+                    medication={item}
+                    editable={isDoctor}
+                    onChange={updateMedication}
+                    onRemove={removeMedication}
+                  />
+                ))
+              ) : (
+                <div className="rounded-[24px] border border-dashed border-[color:var(--border-subtle)] px-4 py-6 text-sm text-[color:var(--muted)]">
+                  No medication recommendation has been loaded yet. Add the doctor note and press `Load explanation`.
+                </div>
+              )}
             </div>
-
-            {aiReport && (role === "nurse" || role === "admin" || role === "receptionist") ? (
-              <div className="med-surface-muted rounded-[24px] px-4 py-4">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-semibold text-[color:var(--foreground-soft)]">{aiReport.patientInfo.name}</p>
-                    <p className="mt-1 text-xs text-[color:var(--muted)]">{aiReport.patientInfo.symptoms}</p>
-                  </div>
-                  <span className="text-xs font-medium text-[color:var(--muted)]">
-                    {isCheckupClosed ? "Checkup completed" : "In progress"}
-                  </span>
-                </div>
-                <div className="mt-4 flex gap-2">
-                  <PrimaryButton subtle onClick={() => handleDownloadReport(aiReport)} className="h-10 px-4 shadow-none">
-                    View report
-                  </PrimaryButton>
-                  <PrimaryButton onClick={() => handleDownloadPdfReport(aiReport)} className="h-10 px-4">
-                    Download PDF
-                  </PrimaryButton>
-                </div>
-              </div>
-            ) : null}
-          </div>
-        </Panel>
+          </Panel>
+        </div>
 
         <div className="space-y-4">
           <Panel className="bg-[linear-gradient(135deg,rgba(14,165,233,0.12),rgba(37,99,235,0.1))]">
@@ -295,9 +456,9 @@ ${report.followUp}
               <h2 className="text-[18px] font-semibold tracking-[-0.03em] text-[color:var(--foreground-soft)]">How it works</h2>
               <div className="mt-4 space-y-4">
                 {[
-                  "Enter the drug name, prescribed frequency, and the intended duration.",
-                  "Our AI engine analyzes the latest clinical guidelines and interaction patterns.",
-                  "Receive a role-aware explanation and a comprehensive safety interaction check.",
+                  "Reception, admin, or nurse registers the patient and captures the visit reason.",
+                  "The doctor writes the clinical note describing what is wrong with the patient.",
+                  "Load explanation sends that note to AI for grounded drug suggestions and editable treatment guidance.",
                 ].map((step, index) => (
                   <div key={step} className="flex gap-3">
                     <span className="text-xs font-semibold text-[color:var(--accent-strong)]">{String(index + 1).padStart(2, "0")}.</span>
@@ -310,14 +471,19 @@ ${report.followUp}
 
           <Panel>
             <div className="px-5 py-5">
-              <p className="text-sm font-semibold text-[color:var(--foreground-soft)]">Precision Scan v2.4</p>
-              <p className="mt-1 text-xs text-[color:var(--muted)]">Latest update 21 Aug</p>
+              <p className="text-sm font-semibold text-[color:var(--foreground-soft)]">Source review</p>
+              <p className="mt-1 text-xs text-[color:var(--muted)]">
+                {sources.length
+                  ? `${sources.length} source${sources.length === 1 ? "" : "s"} attached to the current draft.`
+                  : "No grounded sources are attached yet."}
+              </p>
               <button
                 type="button"
-                onClick={() => setIsExplanationModalOpen(true)}
-                className="mt-4 text-sm font-semibold text-[color:var(--accent-strong)]"
+                onClick={() => setIsAiModalOpen(true)}
+                disabled={!hasGeneratedPlan}
+                className="mt-4 text-sm font-semibold text-[color:var(--accent-strong)] disabled:cursor-not-allowed disabled:opacity-50"
               >
-                View release notes
+                View treatment details
               </button>
             </div>
           </Panel>
@@ -330,10 +496,10 @@ ${report.followUp}
                 </div>
                 <p className="mt-4 text-sm font-semibold text-white">{patientHeading}</p>
                 <p className="mt-2 max-w-[24ch] text-xs leading-6 text-slate-200">
-                  Patient safety first. AI-assisted triage and medication logic remain active during review.
+                  Doctor note drives the medication logic. AI suggestions remain editable before final prescription.
                 </p>
                 <div className="mt-4 inline-flex w-fit rounded-full bg-white/10 px-3 py-1 text-[10px] font-medium uppercase tracking-[0.18em] text-white/80">
-                  {safetyReady ? "Ready for analysis" : "Awaiting medication details"}
+                  {safetyReady ? "Ready for handoff" : doctorNote.trim() ? "Awaiting AI draft" : "Awaiting doctor note"}
                 </div>
               </div>
             </div>
@@ -344,46 +510,43 @@ ${report.followUp}
       <Modal
         open={isAiModalOpen}
         onClose={() => setIsAiModalOpen(false)}
-        title="AI treatment plan generator"
-        description="Generate comprehensive AI-powered treatment plans with prescriptions, reasoning, and follow-up instructions for patient care."
-        footer={
-          aiReport ? undefined : (
-            <>
-              <PrimaryButton subtle onClick={() => setIsAiModalOpen(false)}>
-                Cancel
-              </PrimaryButton>
-              <PrimaryButton onClick={handleGenerateAiPrescription} disabled={isGenerating}>
-                {isGenerating ? "Generating..." : "Generate treatment plan"}
-              </PrimaryButton>
-            </>
-          )
-        }
+        title="Treatment plan"
+        description="Review the doctor note, selected medications, AI reasoning, follow-up, and supporting sources in one place."
       >
         <div className="space-y-4">
-          {aiReport ? (
+          {hasGeneratedPlan ? (
             <>
               <InfoCard title="Patient information">
-                <p><strong>Name:</strong> {aiReport.patientInfo.name}</p>
-                <p><strong>Age:</strong> {aiReport.patientInfo.age}</p>
-                <p><strong>Symptoms:</strong> {aiReport.patientInfo.symptoms}</p>
+                <p><strong>Name:</strong> {report.patientName}</p>
+                <p><strong>Visit reason:</strong> {report.visitReason}</p>
+                <p><strong>Known illness:</strong> {report.illness}</p>
               </InfoCard>
-              <InfoCard title="AI-generated prescription">
-                <div className="whitespace-pre-line">{aiReport.prescription}</div>
+
+              <InfoCard title="Doctor note">{report.doctorNote || "No doctor note provided yet."}</InfoCard>
+              <InfoCard title="Suspected diagnosis">{report.suspectedDiagnosis || "Not specified"}</InfoCard>
+
+              <InfoCard title="Selected medications">
+                <MedicationSummaryList medications={report.medications.filter((item) => item.selected)} />
               </InfoCard>
-              <InfoCard title="AI reasoning">{aiReport.reasoning}</InfoCard>
-              <InfoCard title="Treatment plan">
-                <div className="whitespace-pre-line">{aiReport.treatmentPlan}</div>
+
+              <InfoCard title="AI reasoning">{report.reasoning || "No reasoning loaded yet."}</InfoCard>
+              <InfoCard title="Follow-up">{report.followUp || "No follow-up guidance loaded yet."}</InfoCard>
+              <InfoCard title="Safety warning">{report.interactionWarning || "No safety warning loaded yet."}</InfoCard>
+
+              <InfoCard title="Supporting sources">
+                <SourceList sources={report.sources} />
               </InfoCard>
-              <InfoCard title="Follow-up instructions">{aiReport.followUp}</InfoCard>
+
               <div className="flex flex-wrap gap-3">
-                <PrimaryButton onClick={() => handleDownloadReport(aiReport)}>
+                <PrimaryButton onClick={() => handleDownloadReport(report)}>
                   Download report
                 </PrimaryButton>
-                <PrimaryButton onClick={() => handleDownloadPdfReport(aiReport)}>
+                <PrimaryButton onClick={() => handleDownloadPdfReport(report)}>
                   Download PDF
                 </PrimaryButton>
               </div>
-              {role === "doctor" && !isCheckupClosed ? (
+
+              {isDoctor && !isCheckupClosed ? (
                 <PrimaryButton onClick={handleCloseCheckup}>Close checkup</PrimaryButton>
               ) : isCheckupClosed ? (
                 <div className="text-sm font-medium text-emerald-600">Checkup completed</div>
@@ -391,7 +554,7 @@ ${report.followUp}
             </>
           ) : (
             <p className="text-sm text-[color:var(--muted)]">
-              Click &quot;Generate Treatment Plan&quot; to create a comprehensive AI-powered treatment plan with prescriptions, reasoning, and follow-up instructions.
+              Add the doctor note and load the AI explanation to build the treatment plan.
             </p>
           )}
         </div>
@@ -400,8 +563,8 @@ ${report.followUp}
       <Modal
         open={isExplanationModalOpen}
         onClose={() => setIsExplanationModalOpen(false)}
-        title={resolvedExplanation.title}
-        description="Review the medication explanation in the view that fits the current conversation."
+        title={suspectedDiagnosis || "Medication explanation"}
+        description="Switch between a doctor-facing summary and a patient-facing explanation generated from the current note and selected drugs."
       >
         <div className="space-y-5">
           <div className="inline-flex rounded-2xl border border-[color:var(--border-subtle)] bg-[color:var(--surface-muted)] p-1">
@@ -430,23 +593,12 @@ ${report.followUp}
           </div>
 
           <div className="space-y-6 text-[15px] leading-7 text-[color:var(--foreground)]">
-            {resolvedExplanation.details.length ? (
-              resolvedExplanation.details.map((detail) => (
-                <ExplanationBlock
-                  key={detail.label}
-                  label={detail.label}
-                  text={
-                    explanationView === "doctor"
-                      ? detail.text
-                      : getPatientExplanation(detail.label, detail.text)
-                  }
-                />
-              ))
-            ) : (
-              <p className="text-sm text-[color:var(--muted)]">
-                No prescription explanation fields are available yet.
-              </p>
-            )}
+            {buildExplanationBlocks({
+              view: explanationView,
+              report,
+            }).map((detail) => (
+              <ExplanationBlock key={detail.label} label={detail.label} text={detail.text} />
+            ))}
           </div>
         </div>
       </Modal>
@@ -456,16 +608,138 @@ ${report.followUp}
   );
 }
 
-function Field({
+function hydrateCase(
+  value: PrescriptionCaseData,
+  setters: {
+    setDoctorNote: (value: string) => void;
+    setSuspectedDiagnosis: (value: string) => void;
+    setExplanation: (value: string) => void;
+    setReasoning: (value: string) => void;
+    setFollowUp: (value: string) => void;
+    setInteractionWarning: (value: string) => void;
+    setMedications: (value: MedicationRecommendation[]) => void;
+    setSources: (value: RecommendationSource[]) => void;
+    setGrounded: (value: boolean) => void;
+    setLastSavedAt: (value: string | null) => void;
+  }
+) {
+  setters.setDoctorNote(value.doctorNote);
+  setters.setSuspectedDiagnosis(value.suspectedDiagnosis);
+  setters.setExplanation(value.explanation);
+  setters.setReasoning(value.reasoning);
+  setters.setFollowUp(value.followUp);
+  setters.setInteractionWarning(value.interactionWarning);
+  setters.setMedications(value.medications);
+  setters.setSources(value.sources);
+  setters.setGrounded(value.grounded);
+  setters.setLastSavedAt(value.updatedAt);
+}
+
+function MedicationEditor({
+  medication,
+  editable,
+  index,
+  onChange,
+  onRemove,
+}: {
+  medication: MedicationRecommendation;
+  editable: boolean;
+  index: number;
+  onChange: (
+    medicationId: string,
+    field: keyof MedicationRecommendation,
+    value: string | boolean
+  ) => void;
+  onRemove: (medicationId: string) => void;
+}) {
+  return (
+    <div className="rounded-[24px] border border-[color:var(--border-subtle)] bg-[color:var(--surface-elevated)] p-4">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-sm font-semibold text-[color:var(--foreground-soft)]">Drug option {index + 1}</p>
+        <div className="flex items-center gap-3">
+          <label className="inline-flex items-center gap-2 text-xs font-medium text-[color:var(--muted)]">
+            <input
+              type="checkbox"
+              checked={medication.selected}
+              disabled={!editable}
+              onChange={(event) => onChange(medication.id, "selected", event.target.checked)}
+            />
+            Select
+          </label>
+          {editable ? (
+            <button
+              type="button"
+              onClick={() => onRemove(medication.id)}
+              className="text-xs font-semibold text-rose-600"
+            >
+              Remove
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="mt-4 grid gap-4 md:grid-cols-2">
+        <TextField
+          label="Drug"
+          value={medication.name}
+          onChange={(value) => onChange(medication.id, "name", value)}
+          placeholder="E.g. Amoxicillin"
+          readOnly={!editable}
+        />
+        <TextField
+          label="Dosage"
+          value={medication.dosage}
+          onChange={(value) => onChange(medication.id, "dosage", value)}
+          placeholder="E.g. 500 mg"
+          readOnly={!editable}
+        />
+        <TextField
+          label="Frequency"
+          value={medication.frequency}
+          onChange={(value) => onChange(medication.id, "frequency", value)}
+          placeholder="E.g. Every 8 hours"
+          readOnly={!editable}
+        />
+        <TextField
+          label="Duration"
+          value={medication.duration}
+          onChange={(value) => onChange(medication.id, "duration", value)}
+          placeholder="E.g. 5 days"
+          readOnly={!editable}
+        />
+        <TextAreaField
+          label="Instructions"
+          value={medication.instructions}
+          onChange={(value) => onChange(medication.id, "instructions", value)}
+          placeholder="How the patient should take this medicine"
+          readOnly={!editable}
+          rows={3}
+        />
+        <TextAreaField
+          label="Clinical rationale"
+          value={medication.rationale}
+          onChange={(value) => onChange(medication.id, "rationale", value)}
+          placeholder="Why this medicine fits the note"
+          readOnly={!editable}
+          rows={3}
+        />
+      </div>
+    </div>
+  );
+}
+
+function TextField({
   label,
   value,
   onChange,
   placeholder,
+  readOnly = false,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   placeholder: string;
+  readOnly?: boolean;
 }) {
   return (
     <label className="block">
@@ -474,9 +748,58 @@ function Field({
         value={value}
         onChange={(event) => onChange(event.target.value)}
         placeholder={placeholder}
-        className="med-input"
+        readOnly={readOnly}
+        className="med-input read-only:bg-[color:var(--surface-muted)] read-only:text-[color:var(--muted)]"
       />
     </label>
+  );
+}
+
+function TextAreaField({
+  label,
+  value,
+  onChange,
+  placeholder,
+  readOnly = false,
+  rows = 4,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder: string;
+  readOnly?: boolean;
+  rows?: number;
+}) {
+  return (
+    <label className="block">
+      <span className="med-label mb-2 block">{label}</span>
+      <textarea
+        rows={rows}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder={placeholder}
+        readOnly={readOnly}
+        className="med-textarea read-only:bg-[color:var(--surface-muted)] read-only:text-[color:var(--muted)]"
+      />
+    </label>
+  );
+}
+
+function ReadOnlyStat({
+  label,
+  value,
+  helper,
+}: {
+  label: string;
+  value: string;
+  helper: string;
+}) {
+  return (
+    <div>
+      <span className="med-label mb-2 block">{label}</span>
+      <div className="med-input flex h-12 items-center">{value}</div>
+      <p className="mt-2 text-xs text-[color:var(--muted)]">{helper}</p>
+    </div>
   );
 }
 
@@ -498,190 +821,241 @@ function InfoCard({ title, children }: { title: string; children: React.ReactNod
   );
 }
 
-function getPatientExplanation(label: string, text: string) {
-  switch (label) {
-    case "Class":
-      return "This medicine is an antibiotic used to treat infections caused by bacteria.";
-    case "Indication":
-      return "It may be used when your clinician believes a bacterial infection is likely.";
-    case "Monitoring":
-      return "Watch how you feel over the next two to three days and report any allergy signs quickly.";
-    case "Notable adverse effects":
-      return "Possible side effects include rash, nausea, stomach upset, or other reaction symptoms.";
-    case "Contraindications":
-      return "Do not use this medicine if you have had a serious allergy to penicillin-type antibiotics.";
-    default:
-      return text;
+function MedicationSummaryList({ medications }: { medications: MedicationRecommendation[] }) {
+  if (!medications.length) {
+    return <p>No selected medication yet.</p>;
   }
+
+  return (
+    <div className="space-y-3">
+      {medications.map((item) => (
+        <div key={item.id}>
+          <p className="font-semibold text-[color:var(--foreground-soft)]">
+            {[item.name, item.dosage].filter(Boolean).join(" ") || "Unnamed drug"}
+          </p>
+          <p className="mt-1 text-[color:var(--muted)]">
+            {[item.frequency, item.duration].filter(Boolean).join(" for ") || "No schedule recorded"}
+          </p>
+          {item.instructions ? <p className="mt-1 text-[color:var(--muted)]">{item.instructions}</p> : null}
+        </div>
+      ))}
+    </div>
+  );
 }
 
-function resolvePrescriptionExplanation({
-  data,
-  drug,
-  frequency,
-  duration,
-  illness,
-  visitReason,
+function SourceList({ sources }: { sources: RecommendationSource[] }) {
+  if (!sources.length) {
+    return <p>No supporting web sources were attached to this draft.</p>;
+  }
+
+  return (
+    <div className="space-y-2">
+      {sources.map((item) => (
+        <a
+          key={item.url}
+          href={item.url}
+          target="_blank"
+          rel="noreferrer"
+          className="block rounded-2xl border border-[color:var(--border-subtle)] bg-white/70 px-3 py-3 transition hover:border-[color:var(--border-strong)]"
+        >
+          <p className="font-semibold text-[color:var(--foreground-soft)]">{item.title}</p>
+          <p className="mt-1 text-xs text-[color:var(--muted)]">{item.domain || item.url}</p>
+        </a>
+      ))}
+    </div>
+  );
+}
+
+function buildExplanationBlocks({
+  view,
+  report,
 }: {
-  data: PrescriptionData | null;
-  drug: string;
-  frequency: string;
-  duration: string;
-  illness: string | null;
-  visitReason: string | null;
+  view: "doctor" | "patient";
+  report: TreatmentPlanReport;
 }) {
-  const storedDetails = data?.details ?? [];
+  const selectedMedications = report.medications.filter((item) => item.selected);
+  const medicationSummary = selectedMedications.length
+    ? selectedMedications
+        .map((item) => [item.name, item.dosage, item.frequency, item.duration].filter(Boolean).join(" | "))
+        .join("; ")
+    : "No drug has been selected yet.";
 
-  if (storedDetails.length) {
-    return {
-      title: data?.title || "Medication explanation",
-      interactionWarning: data?.interactionWarning || "",
-      details: storedDetails,
-    };
+  if (view === "patient") {
+    return [
+      {
+        label: "What the doctor found",
+        text:
+          report.suspectedDiagnosis || "The doctor is still reviewing the condition and final medicine choice.",
+      },
+      {
+        label: "Why these medicines were suggested",
+        text:
+          report.explanation ||
+          "These medicines were suggested to match the symptoms and help the patient start treatment quickly after doctor review.",
+      },
+      {
+        label: "How to use the selected drugs",
+        text: medicationSummary,
+      },
+      {
+        label: "When to come back",
+        text:
+          report.followUp ||
+          "Return for review if symptoms get worse, new problems appear, or the treatment does not help.",
+      },
+    ];
   }
 
-  if (!drug && !frequency && !duration) {
-    return {
-      title: data?.title || "Medication explanation",
-      interactionWarning: data?.interactionWarning || "",
-      details: [],
-    };
-  }
-
-  const context = [illness, visitReason].filter(Boolean).join(". ");
-
-  return {
-    title: data?.title || `${drug || "Medication"} explanation`,
-    interactionWarning: data?.interactionWarning || buildInteractionWarning(drug, illness),
-    details: [
-      {
-        label: "Medication",
-        text: drug || "No drug specified yet.",
-      },
-      {
-        label: "Frequency",
-        text: frequency || "No dosing frequency specified yet.",
-      },
-      {
-        label: "Duration",
-        text: duration || "No duration specified yet.",
-      },
-      {
-        label: "Indication",
-        text: context
-          ? `This prescription appears to support the current clinical context: ${context}.`
-          : "This prescription should be reviewed against the current symptoms and clinician assessment.",
-      },
-      {
-        label: "Monitoring",
-        text: "Check symptom response, tolerance, and any adverse reactions during the treatment window.",
-      },
-    ],
-  };
+  return [
+    {
+      label: "Doctor note",
+      text: report.doctorNote || "No doctor note captured yet.",
+    },
+    {
+      label: "Suspected diagnosis",
+      text: report.suspectedDiagnosis || "No suspected diagnosis recorded yet.",
+    },
+    {
+      label: "Medication explanation",
+      text: report.explanation || "No medication explanation loaded yet.",
+    },
+    {
+      label: "Clinical reasoning",
+      text: report.reasoning || "No AI reasoning loaded yet.",
+    },
+    {
+      label: "Selected drugs",
+      text: medicationSummary,
+    },
+    {
+      label: "Safety warning",
+      text: report.interactionWarning || "No safety warning loaded yet.",
+    },
+  ];
 }
 
-function buildInteractionWarning(drug: string, illness: string | null) {
-  const drugLower = drug.toLowerCase();
-  const illnessLower = illness?.toLowerCase() || "";
+function buildSeedDoctorNote(illness: string, visitReason: string) {
+  const lines = [
+    illness ? `Known illness: ${illness}.` : "",
+    visitReason ? `Presenting complaint: ${visitReason}.` : "",
+  ].filter(Boolean);
 
-  if (drugLower.includes("amoxicillin")) {
-    return "Check for penicillin allergy before use and monitor for rash, diarrhea, or worsening symptoms.";
-  }
-
-  if (drugLower.includes("metformin")) {
-    return "Review renal status, gastrointestinal tolerance, and concurrent diabetes medications before continuing therapy.";
-  }
-
-  if (drugLower.includes("amlodipine")) {
-    return "Monitor blood pressure response and watch for dizziness, ankle swelling, or symptomatic hypotension.";
-  }
-
-  if (drugLower.includes("sumatriptan") || illnessLower.includes("migraine")) {
-    return "Confirm migraine suitability and screen for cardiovascular risk factors before repeated dosing.";
-  }
-
-  if (drugLower.includes("paracetamol")) {
-    return "Avoid exceeding the total daily dose and check for other acetaminophen-containing medicines.";
-  }
-
-  return "No interaction warning is available yet. Please complete the medication details to run the automated safety analysis.";
+  return lines.join("\n");
 }
 
-function getAiRecommendationForIllness(illness: string, visitReason?: string | null) {
-  const illnessLower = illness.toLowerCase();
-  const visitReasonLower = visitReason?.toLowerCase() || "";
-  const combinedSymptoms = visitReason ? `${illness} - ${visitReason}` : illness;
+function hasMedicationContent(item: MedicationRecommendation) {
+  return Boolean(
+    item.name.trim() ||
+      item.dosage.trim() ||
+      item.frequency.trim() ||
+      item.duration.trim() ||
+      item.instructions.trim() ||
+      item.rationale.trim()
+  );
+}
 
-  if (
-    illnessLower.includes("bacterial") ||
-    illnessLower.includes("respiratory") ||
-    illnessLower.includes("infection") ||
-    visitReasonLower.includes("fever") ||
-    visitReasonLower.includes("sore throat") ||
-    visitReasonLower.includes("fatigue")
-  ) {
-    return {
-      drug: "Amoxicillin 500mg",
-      frequency: "Every 8 hours",
-      duration: "7 days",
-      prescription: `Amoxicillin 500mg - Take 1 capsule every 8 hours for 7 days\n\nThis antibiotic is prescribed for ${combinedSymptoms}.`,
-      reasoning: `Based on the patient's presenting symptoms (${visitReason || illness}) and medical history, the AI analysis suggests a bacterial infection requiring antibiotic treatment. Amoxicillin is the first-line choice due to its effectiveness against common upper respiratory pathogens and favorable safety profile.`,
-      treatmentPlan:
-        "1. Rest and hydration - Ensure adequate fluid intake\n2. Symptom management - Use over-the-counter pain relievers as needed\n3. Monitor temperature - Check every 4 hours\n4. Isolation - Avoid close contact with others until fever-free for 24 hours",
-      followUp:
-        "Schedule follow-up appointment in 7 days to assess treatment response. Seek immediate medical attention if symptoms worsen or new symptoms develop.",
-    };
+function formatTimestamp(value: string) {
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) {
+    return value;
   }
 
-  if (
-    illnessLower.includes("hypertension") ||
-    illnessLower.includes("diabetes") ||
-    visitReasonLower.includes("blood pressure") ||
-    visitReasonLower.includes("medication")
-  ) {
-    return {
-      drug: "Amlodipine 5mg + Metformin 500mg",
-      frequency: "Amlodipine once daily, Metformin twice daily",
-      duration: "Ongoing maintenance",
-      prescription: `Amlodipine 5mg - Take 1 tablet once daily for blood pressure control\nMetformin 500mg - Take 1 tablet twice daily with meals for blood sugar management\n\nThese medications help manage ${combinedSymptoms} and prevent complications.`,
-      reasoning: `Based on the patient's diagnosis (${illness}) and visit reason (${visitReason || "routine review"}), the AI analysis recommends a combination of antihypertensive and antidiabetic medications. Amlodipine helps control blood pressure while Metformin manages blood glucose levels.`,
-      treatmentPlan:
-        "1. Daily blood pressure monitoring - Record readings twice daily\n2. Blood sugar monitoring - Check fasting and post-meal glucose\n3. Dietary modifications - Low sodium and controlled carbohydrate intake\n4. Regular exercise - 30 minutes of moderate activity daily\n5. Medication adherence - Take medications at consistent times",
-      followUp:
-        "Schedule follow-up appointment in 14 days to review medication effectiveness and lab results. Seek immediate medical attention for blood pressure above 180/120 or severe hypoglycemia symptoms.",
-    };
-  }
+  return new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(date);
+}
 
-  if (
-    illnessLower.includes("migraine") ||
-    illnessLower.includes("headache") ||
-    visitReasonLower.includes("headache") ||
-    visitReasonLower.includes("pain")
-  ) {
-    return {
-      drug: "Sumatriptan 50mg",
-      frequency: "As needed at onset",
-      duration: "As needed basis",
-      prescription: `Sumatriptan 50mg - Take 1 tablet at migraine onset, may repeat after 2 hours if needed (max 200mg/day)\n\nThis medication helps relieve ${combinedSymptoms} and associated symptoms.`,
-      reasoning: `Based on the patient's diagnosis (${illness}) and presenting symptoms (${visitReason || "headache episodes"}), the AI analysis recommends Sumatriptan as an abortive treatment. It's effective for acute migraine attacks and has a well-established safety profile.`,
-      treatmentPlan:
-        "1. Identify triggers - Keep a headache diary to identify patterns\n2. Stress management - Practice relaxation techniques and adequate sleep\n3. Hydration - Maintain consistent water intake\n4. Dark quiet environment - Rest in a calm space during attacks\n5. Preventive measures - Consider lifestyle modifications to reduce frequency",
-      followUp:
-        "Schedule follow-up appointment in 30 days to assess migraine frequency and treatment effectiveness. Seek immediate medical attention for sudden severe headache or neurological symptoms.",
-    };
-  }
+function handleDownloadReport(report: TreatmentPlanReport) {
+  const reportContent = buildReportContent(report);
+  const blob = new Blob([reportContent], { type: "text/plain" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `patient-treatment-report-${report.patientName.replace(/\s+/g, "-")}.txt`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  URL.revokeObjectURL(url);
+}
 
-  return {
-    drug: "Paracetamol 500mg",
-    frequency: "Every 6 hours as needed",
-    duration: "3 days",
-    prescription: `Paracetamol 500mg - Take 1-2 tablets every 6 hours as needed for pain relief\n\nThis medication helps manage ${combinedSymptoms}.`,
-    reasoning: `Based on the patient's presenting condition (${visitReason || illness || "general symptoms"}), the AI analysis suggests symptomatic relief with Paracetamol. This is a safe first-line option for pain and fever management.`,
-    treatmentPlan:
-      "1. Rest and recovery - Allow adequate time for healing\n2. Symptom monitoring - Track temperature and pain levels\n3. Hydration - Maintain fluid intake\n4. Avoid triggers - Identify and minimize aggravating factors",
-    followUp:
-      "Schedule follow-up appointment in 5 days if symptoms persist. Seek immediate medical attention if symptoms worsen significantly.",
-  };
+function handleDownloadPdfReport(report: TreatmentPlanReport) {
+  const reportContent = buildReportContent(report);
+  const blob = createPdfBlob(reportContent);
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `patient-treatment-report-${report.patientName.replace(/\s+/g, "-")}.pdf`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  URL.revokeObjectURL(url);
+}
+
+function buildReportContent(report: TreatmentPlanReport) {
+  const selectedMedications = report.medications.filter((item) => item.selected);
+  const medicationsText = (selectedMedications.length ? selectedMedications : report.medications)
+    .map((item, index) =>
+      [
+        `${index + 1}. ${[item.name, item.dosage].filter(Boolean).join(" ") || "Unnamed drug"}`,
+        `Frequency: ${item.frequency || "Not specified"}`,
+        `Duration: ${item.duration || "Not specified"}`,
+        `Instructions: ${item.instructions || "Not specified"}`,
+        `Rationale: ${item.rationale || "Not specified"}`,
+      ].join("\n")
+    )
+    .join("\n\n");
+
+  const sourcesText = report.sources.length
+    ? report.sources.map((item, index) => `${index + 1}. ${item.title} - ${item.url}`).join("\n")
+    : "No grounded sources attached.";
+
+  return `
+PATIENT TREATMENT REPORT
+========================
+
+PATIENT INFORMATION
+-------------------
+Name: ${report.patientName}
+Age: ${report.patientAge}
+Visit reason: ${report.visitReason}
+Known illness: ${report.illness}
+
+DOCTOR NOTE
+-----------
+${report.doctorNote || "No doctor note recorded"}
+
+SUSPECTED DIAGNOSIS
+-------------------
+${report.suspectedDiagnosis || "Not specified"}
+
+MEDICATION PLAN
+---------------
+${medicationsText || "No medication selected"}
+
+EXPLANATION
+-----------
+${report.explanation || "Not available"}
+
+CLINICAL REASONING
+------------------
+${report.reasoning || "Not available"}
+
+FOLLOW-UP
+---------
+${report.followUp || "Not available"}
+
+SAFETY WARNING
+--------------
+${report.interactionWarning || "Not available"}
+
+SOURCES
+-------
+${sourcesText}
+  `.trim();
 }
 
 function createPdfBlob(content: string) {
