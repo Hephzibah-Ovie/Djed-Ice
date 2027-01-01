@@ -157,25 +157,6 @@ export type ShellData = {
   } | null;
 };
 
-export type DashboardData = {
-  workspaceName: string | null;
-  metrics: Array<{
-    label: string;
-    value: string;
-    subtext: string;
-    tone?: "slate" | "red" | "green";
-  }>;
-  reviews: Array<{
-    title: string;
-    id: string;
-    confidence: string | null;
-  }>;
-  activity: Array<{
-    time: string;
-    title: string;
-    meta: string | null;
-  }>;
-};
 
 export type TriageLane = {
   title: string;
@@ -873,62 +854,6 @@ export async function fetchShellData(): Promise<ShellData> {
   };
 }
 
-export async function fetchDashboardData(): Promise<DashboardData> {
-  const store = readStore();
-  const pendingReports = store.reports.filter((report) => report.status.toLowerCase() !== "approved");
-  const approvedReports = store.reports.filter((report) => report.status.toLowerCase() === "approved");
-  const criticalCases = store.appointments.filter(
-    (appointment) => normalizePriority(appointment.priority) === "rose"
-  );
-  const patientsToday = store.patients.filter((patient) => {
-    const created = new Date(patient.created_at);
-    const now = new Date();
-
-    return (
-      created.getFullYear() === now.getFullYear() &&
-      created.getMonth() === now.getMonth() &&
-      created.getDate() === now.getDate()
-    );
-  });
-
-  return {
-    workspaceName: store.settings.hospitalName,
-    metrics: [
-      {
-        label: "Pending reports",
-        value: String(pendingReports.length),
-        subtext: pendingReports.length ? "Awaiting clinician review" : "No pending drafts",
-      },
-      {
-        label: "Critical triage",
-        value: String(criticalCases.length),
-        subtext: criticalCases.length ? "Immediate review required" : "No critical cases",
-        tone: "red",
-      },
-      {
-        label: "Patients today",
-        value: String(patientsToday.length || store.patients.length),
-        subtext: patientsToday.length ? "Recorded today" : "Total records available",
-      },
-      {
-        label: "AI drafts approved",
-        value: String(approvedReports.length),
-        subtext: approvedReports.length ? "Approved reports on record" : "No approvals yet",
-        tone: "green",
-      },
-    ],
-    reviews: pendingReports.slice(0, 6).map((report) => ({
-      title: report.title,
-      id: report.id,
-      confidence: formatPercent(report.confidence),
-    })),
-    activity: store.activities.slice(0, 8).map((entry) => ({
-      time: formatTimeLabel(entry.created_at),
-      title: entry.title,
-      meta: entry.description,
-    })),
-  };
-}
 
 export async function fetchTriageData(): Promise<TriageLane[]> {
   const store = readStore();

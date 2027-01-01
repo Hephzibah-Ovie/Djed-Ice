@@ -38,6 +38,14 @@ test('appointment transitions preserve identity, tenant scope and terminal state
   role='admin';assert.equal((await send(cancel)).status,200);
   assert.equal(row.status,'Cancelled');assert.equal((await send(cancel)).status,200);
   assert.equal((await send(change)).status,409);
-  row.status='Completed';assert.equal((await send(cancel)).status,409);
-  assert.equal((await send(change)).status,409);assert.equal(writes,2);
+  row.status='Pending';role='doctor';
+  assert.equal((await send({action:'complete'})).status,409);
+  assert.equal((await send({action:'confirm'})).status,200);
+  assert.equal((await send({action:'confirm'})).status,200);
+  role='admin';assert.equal((await send({action:'complete'})).status,403);
+  role='doctor';assert.equal((await send({action:'complete'})).status,200);
+  assert.equal((await send({action:'complete'})).status,200);
+  assert.equal(row.status,'Completed');assert.equal((await send(cancel)).status,409);
+  assert.equal((await send({action:'confirm'})).status,409);
+  assert.equal((await send(change)).status,409);assert.equal(writes,4);
 });
