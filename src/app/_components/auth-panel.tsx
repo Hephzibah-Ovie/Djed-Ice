@@ -1,6 +1,8 @@
 "use client";
 
 import Image from "next/image";
+import { HospitalField } from "./hospital-choice";
+import type { HospitalChoice } from "@/features/onboarding/hospital-choice";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -19,6 +21,8 @@ export function AuthPanel({ mode }: { mode: AuthMode }) {
   const router = useRouter();
   const isSignup = mode === "signup";
   const [fullName, setFullName] = useState("");
+  const [requestedRole, setRequestedRole] = useState("");
+  const [hospital,setHospital] = useState<HospitalChoice|null>(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -72,6 +76,8 @@ export function AuthPanel({ mode }: { mode: AuthMode }) {
           email,
           password,
           fullName,
+          requestedRole,
+          hospital,
         });
         if (result.confirm) { setMessage("Check your email to confirm your account, then sign in."); return; }
         window.location.replace("/dashboard");
@@ -175,6 +181,13 @@ export function AuthPanel({ mode }: { mode: AuthMode }) {
               ) : null}
 
 
+              {isSignup && <HospitalField value={hospital} onChange={setHospital}/>}
+              {isSignup && <Field label="Select your staff role">
+                <select className="med-select" value={requestedRole} required onChange={e=>setRequestedRole(e.target.value)}>
+                  <option value="">Select a role</option>
+                  {["Doctor","Nurse","Receptionist","Admin"].map(role=><option key={role}>{role}</option>)}
+                </select>
+              </Field>}
               <Field label="Email">
                 <input
                   type="email"
