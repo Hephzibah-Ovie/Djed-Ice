@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 
 import { ButtonFx, MedosPage, PrimaryButton, buttonClassName } from "../_components/medos-ui";
 import { useWorkspaceTheme } from "../_components/workspace-theme-context";
@@ -72,6 +73,7 @@ export default function SettingsPage() {
             </div>
           </section>
 
+          {role === "admin" && <Link href="/settings/staff" className={buttonClassName({ subtle: true })}>Staff directory</Link>}
           <section className="med-hero rounded-[28px] px-6 py-5">
             <p className="med-kicker">Patient privacy notice</p>
             <p className="mt-3 text-2xl font-bold tracking-[-0.04em] text-[color:var(--foreground-soft)]">Security stays visible</p>
