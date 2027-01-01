@@ -19,7 +19,7 @@ test('appointment booking and directory read-back under the same staff session',
       assert.equal(body.visit_reason,'Synthetic visit');
       assert.equal(body.patient_id,patientId);
       assert.equal(body.doctor_id,doctorId);
-      rows.push({...body,id:'stored',patients:{hospital_id:'A'},doctors:{hospital_id:'A'}});
+      rows.push({...body,id:'stored',patients:{hospital_id:'A',full_name:'Patient'},doctors:{hospital_id:'A',full_name:'Doctor'}});
       return new Response(null,{status:201});
     }
     assert.equal(q.get('hospital_id'),'eq.A');
@@ -53,5 +53,5 @@ test('appointment booking and directory read-back under the same staff session',
   denyInsert=false;assert.equal((await post()).status,201);
   const read=await exports.GET(new Request(origin+'/api/appointments'));
   assert.equal(read.status,200);
-  assert.deepEqual((await read.json()).appointments,[{id:'stored',date:booking.date,priority:'Routine',status:'Pending'}]);
+  assert.deepEqual((await read.json()).appointments,[{id:'stored',date:booking.date,priority:'Routine',status:'Pending',patientName:'Patient',clinicianName:'Doctor'}]);
 });

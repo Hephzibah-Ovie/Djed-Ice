@@ -16,6 +16,7 @@ test('directory enforces session scope and returns only the requested page', asy
         assert.equal(token,'staff-token');
         assert.equal(url.pathname,'/rest/v1/patients');
         assert.equal(url.searchParams.get('hospital_id'),'eq.hospital-A');
+        if (!fail) assert.equal(url.searchParams.get('full_name'),'ilike.*Alex*');
         assert.equal(url.searchParams.get('select'),'id,full_name');
         assert.equal(url.searchParams.get('limit'),'26');
         assert.equal(url.searchParams.get('offset'),'25');
@@ -34,7 +35,8 @@ test('directory enforces session scope and returns only the requested page', asy
   assert.equal((await read('?hospital_id=hospital-B')).status,400);
   assert.equal((await read('?page=0')).status,400);
   assert.equal(calls,0);
-  const response = await read('?page=2');
+  assert.equal((await read('?q=%25')).status,400);
+  const response = await read('?page=2&q=Alex');
   assert.equal(response.status,200);
   assert.match(response.headers.get('cache-control'),/no-store/);
   const page = await response.json();
