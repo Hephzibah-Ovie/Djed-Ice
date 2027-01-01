@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import { PendingHospitalRequest } from "./hospital-choice";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
@@ -233,7 +234,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     );
   }
 
-  if (!session.hospitalId) return <main className="p-8"><h1>Hospital assignment pending</h1><p>Contact your hospital administrator to confirm access.</p><button onClick={() => void signOutWorkspaceUser()}>Sign out</button></main>;
+  if (!session.hospitalId) return <main className="p-8">
+    <h1>You’re signed in. Hospital access is pending.</h1>
+    <p>Ask the person who manages staff access at your hospital to confirm your hospital and staff role for {session.user.email || "this account"}. You don’t need to register again.</p>
+    <PendingHospitalRequest saved={session.hospitalRequestLabel}/>
+    <div className="mt-4 flex gap-4"><button onClick={() => window.location.reload()}>Check access again</button>
+      <button onClick={() => void signOutWorkspaceUser()}>Sign out</button></div>
+  </main>;
   if (!canAccessRoute(normalizedRole, pathname)) return null;
 
   return (

@@ -32,6 +32,7 @@ export async function staffSession() {
   const profiles = await provider("/rest/v1/profiles?select=role,hospital_id&id=eq." + encodeURIComponent(user.id), token);
   if (!profiles.ok) throw new Error("Membership unavailable");
   const [profile] = await profiles.json();
-  return { hospitalId: normalizeRole(profile?.role) ? profile.hospital_id : null,
+  return { hospitalRequestLabel: typeof user.user_metadata?.requested_hospital_label === "string" ? user.user_metadata.requested_hospital_label.slice(0,120) : undefined,
+    hospitalId: normalizeRole(profile?.role) ? profile.hospital_id : null,
     user: { id: user.id, email: user.email ?? "", user_metadata: { role: normalizeRole(profile?.role) ?? undefined } } };
 }

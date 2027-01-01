@@ -51,6 +51,7 @@ test('staff sign-in lifecycle and workspace access', async (t) => {
   }
   // Resolve implementation imports explicitly rather than loading Next's runtime.
   deps['@/lib/roles'] = load('src/lib/roles.ts');
+  deps['@/features/onboarding/hospital-choice'] = load('src/features/onboarding/hospital-choice.ts');
   deps['@/server/staff-session'] = deps['./staff-session'] = load('src/server/staff-session.ts');
   const {GET,POST} = load('src/app/api/staff-session/route.ts');
   const {WorkspaceGate} = load('src/server/workspace-gate.tsx');
