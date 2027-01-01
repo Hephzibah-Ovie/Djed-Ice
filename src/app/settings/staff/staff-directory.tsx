@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { MedosPage, Panel, PanelHeader } from "@/app/_components/medos-ui";
 import type { StaffDirectoryPage } from "@/features/staff/types";
+import { EligibilityCheck } from "./eligibility-check";
 
 export function StaffDirectory() {
   const [page, setPage] = useState(1);
@@ -40,10 +41,11 @@ export function StaffDirectory() {
           : !result ? <p role="status">Loading staff…</p>
           : !result.staff.length ? <p>No staff records on this page.</p>
           : <div className="overflow-x-auto"><table className="w-full text-left"><thead><tr>
-            <th scope="col">Name</th><th scope="col">Recorded role</th><th scope="col">Account link</th>
+            <th scope="col">Name</th><th scope="col">Recorded role</th><th scope="col">Account link</th><th scope="col">Eligibility</th>
           </tr></thead><tbody>{result.staff.map(entry => <tr key={entry.id} className="border-t">
             <td className="py-3">{entry.name}</td><td>{entry.recordedRole}</td>
             <td>{entry.accountLinked ? "Linked to an account" : "Not linked to an account"}</td>
+            <td>{!entry.accountLinked && <EligibilityCheck staffId={entry.id} />}</td>
           </tr>)}</tbody></table></div>}
         <nav aria-label="Staff directory pages" className="flex gap-4">
           <button disabled={page === 1} onClick={() => setPage(n => n - 1)}>Previous</button>
