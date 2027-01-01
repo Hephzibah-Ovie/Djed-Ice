@@ -8,7 +8,8 @@ export async function provider(path: string, token?: string, body?: unknown, met
   if (!base || !key) throw new Error("Auth unavailable");
   return fetch(new URL(path, base), {
     method: method ?? (body ? "POST" : "GET"), cache: "no-store", redirect: "error",
-    headers: { apikey: key, "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) },
+    headers: { apikey: key, "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}),
+      ...(method === "PATCH" ? { Prefer: "return=representation" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
 }
