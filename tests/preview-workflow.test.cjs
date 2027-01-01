@@ -59,6 +59,7 @@ test('isolated preview: two hospital workflow, membership and sign-out', async (
     return exports;
   }
   deps['@/lib/roles']=load('src/lib/roles.ts');
+  deps['@/features/onboarding/hospital-choice']=load('src/features/onboarding/hospital-choice.ts');
   const server=deps['@/server/staff-session']=load('src/server/staff-session.ts');
   const auth=load('src/app/api/staff-session/route.ts'), queue=load('src/app/api/appointments/route.ts');
   const update=load('src/app/api/appointments/[id]/route.ts'),patients=load('src/app/api/patients/route.ts');

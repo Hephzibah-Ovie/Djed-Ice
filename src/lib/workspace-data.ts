@@ -132,6 +132,7 @@ type WorkspaceStore = {
 };
 
 export type WorkspaceSession = {
+  hospitalRequestLabel?: string;
   hospitalId: string | null;
   user: {
     id: string;
@@ -797,7 +798,7 @@ async function authRequest(body: object) {
 }
 
 export const signInWorkspaceUser = (input: {email: string; password: string}) => authRequest({ ...input, action: "login" });
-export const signUpWorkspaceUser = (input: {email: string; password: string; fullName: string}) => authRequest({ ...input, action: "signup" });
+export const signUpWorkspaceUser = (input: {email: string; password: string; fullName: string; requestedRole: string; hospital: import("@/features/onboarding/hospital-choice").HospitalChoice | null}) => authRequest({ ...input, action: "signup" });
 export async function signOutWorkspaceUser() {
   await authRequest({ action: "logout" });
   STORE_KEY = "";
