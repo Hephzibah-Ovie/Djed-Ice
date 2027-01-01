@@ -65,7 +65,7 @@ export async function GET(request: Request) {
 
     // Both references must resolve inside the verified hospital under the caller's RLS.
     const query = new URLSearchParams({
-      select: "id,appointment_date,status,priority,patients!inner(hospital_id),doctors!inner(hospital_id)",
+      select: "id,appointment_date,status,priority,patients!inner(hospital_id,full_name),doctors!inner(hospital_id,full_name)",
       "patients.hospital_id": "eq." + staff.hospitalId, "doctors.hospital_id": "eq." + staff.hospitalId,
       order: "appointment_date.asc.nullslast,id.asc", offset: String((page - 1) * pageSize), limit: String(pageSize + 1),
     });
@@ -74,11 +74,13 @@ export async function GET(request: Request) {
     const rows: unknown = await upstream.json();
     if (!Array.isArray(rows) || !rows.every(row => row?.patients?.hospital_id === staff.hospitalId &&
         row?.doctors?.hospital_id === staff.hospitalId && typeof row.id === "string" &&
+        typeof row.patients.full_name === "string" && typeof row.doctors.full_name === "string" &&
         typeof row.status === "string" && typeof row.priority === "string" &&
         (row.appointment_date === null || typeof row.appointment_date === "string")))
       return json({ error: "Appointment directory unavailable." }, 503);
     return json({ appointments: rows.slice(0,pageSize).map(row => ({
       id: row.id, date: row.appointment_date, status: row.status, priority: row.priority,
+      patientName: row.patients.full_name, clinicianName: row.doctors.full_name,
     })), nextPage: rows.length > pageSize ? page + 1 : null }, 200);
   } catch { return json({ error: "Appointment directory unavailable." }, 503); }
 }

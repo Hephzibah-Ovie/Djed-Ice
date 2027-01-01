@@ -40,7 +40,10 @@ export async function GET(request: Request) {
 
     const params = new URL(request.url).searchParams;
     const page = Number(params.get("page") ?? 1);
-    if ([...params.keys()].some(key => key !== "page") || params.getAll("page").length > 1 ||
+    const term = (params.get("q") ?? "").trim();
+    if (params.getAll("q").length > 1 || term.length > 100 || (term && !/^[\p{L}\p{M}\p{N} .'’-]+$/u.test(term)))
+      return reply({error:"Invalid name search."},400);
+    if ([...params.keys()].some(key => key !== "page" && key !== "q") || params.getAll("page").length > 1 ||
         !Number.isSafeInteger(page) || page < 1 || page > 100000)
       return reply({ error: "Expected a positive page number." }, 400);
 
@@ -50,6 +53,7 @@ export async function GET(request: Request) {
       select: "id,full_name", hospital_id: "eq." + session.hospitalId,
       order: "full_name.asc,id.asc", offset: String((page - 1) * PAGE_SIZE), limit: String(PAGE_SIZE + 1),
     });
+    if (term) query.set("full_name","ilike.*"+term+"*");
     const result = await provider("/rest/v1/patients?" + query, token);
     if (!result.ok) return reply({ error: "Patient directory unavailable." }, 503);
     const rows: unknown = await result.json();

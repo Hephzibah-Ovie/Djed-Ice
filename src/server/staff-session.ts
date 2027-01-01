@@ -6,10 +6,18 @@ export async function provider(path: string, token?: string, body?: unknown, met
   const base = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   if (!base || !key) throw new Error("Auth unavailable");
+  // Preview must explicitly pin a separate Supabase project before any auth or data request.
+  if (process.env.VERCEL_ENV === "preview") {
+    const ref = process.env.DJED_PREVIEW_SUPABASE_PROJECT_REF;
+    if (!ref || !/^[a-z0-9]{20}$/.test(ref) || ref === "ukihyzfmtfunqfbuctpl" ||
+        base.replace(/\/$/, "") !== "https://" + ref + ".supabase.co")
+      throw new Error("Preview database isolation has not been verified.");
+  }
   return fetch(new URL(path, base), {
     method: method ?? (body ? "POST" : "GET"), cache: "no-store", redirect: "error",
     headers: { apikey: key, "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}),
-      ...(method === "PATCH" ? { Prefer: "return=representation" } : {}) },
+      ...(method === "PATCH" ? { Prefer: "return=representation" } : {}),
+      ...(method === "HEAD" ? { Prefer: "count=exact" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
 }
